@@ -1,0 +1,9 @@
+{
+  "name": "retro-group-chat",
+  "version": "1.0.0",
+  "description": "Frutiger-retro group chat with votes, effects and multiplayer minigames",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
