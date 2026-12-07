@@ -1815,6 +1815,7 @@ body.fx-poke { animation: pokeA .6s; }
   const revealed = new Set();
   function buildBody(m, bubble) {
     const k = m.kind;
+    if (['image', 'video', 'audio', 'voice', 'file'].includes(k) && !m.data) { bubble.appendChild(mk('div', 'bubble-text', '📎 media expired (only text is kept permanently)')); return; }
     if (k === 'text') bubble.appendChild(mk('div', 'bubble-text', m.text));
     else if (k === 'sticker') bubble.appendChild(mk('div', 'sticker-stamp', m.text));
     else if (k === 'spoiler') {

@@ -17,13 +17,60 @@ const MAX_MEDIA = 3 * 1024 * 1024; // chars of data URL
 let db = { users: {}, tokens: {}, messages: [], strokes: [], nextId: 1 };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch (e) { /* fresh start */ }
 let saveTimer = null;
+let remoteTimer = null;
+let remoteBusy = false;
+let remoteAgain = false;
+
+/* Optional permanent storage in a free Upstash Redis database (survives Render sleeping/restarts).
+   Set env vars UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to turn it on. */
+const zlib = require('zlib');
+const REMOTE_URL = process.env.UPSTASH_REDIS_REST_URL;
+const REMOTE_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+const REMOTE_KEY = 'idiots-chat-db';
+const MEDIA_KINDS = ['image', 'video', 'audio', 'voice', 'file'];
+const remoteOn = () => !!(REMOTE_URL && REMOTE_TOKEN);
+// Photos/voice/files are too heavy to store permanently, so only their placeholder is kept.
+const persistable = () => JSON.stringify(Object.assign({}, db, {
+  messages: db.messages.map((m) => (MEDIA_KINDS.includes(m.kind) ? Object.assign({}, m, { data: '', gone: true }) : m))
+}));
+async function remoteCmd(cmd) {
+  const r = await fetch(REMOTE_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error);
+  return j.result;
+}
+async function pushRemote() {
+  if (!remoteOn()) return;
+  if (remoteBusy) { remoteAgain = true; return; }
+  remoteBusy = true;
+  try { await remoteCmd(['SET', REMOTE_KEY, zlib.gzipSync(persistable()).toString('base64')]); }
+  catch (e) { console.error('remote save failed:', e.message); }
+  remoteBusy = false;
+  if (remoteAgain) { remoteAgain = false; pushRemote(); }
+}
+async function loadRemote() {
+  if (!remoteOn()) return;
+  // Never start empty if the store is just unreachable: that would overwrite the real data later.
+  for (let i = 1; i <= 6; i++) {
+    try {
+      const v = await remoteCmd(['GET', REMOTE_KEY]);
+      if (v) { db = Object.assign({ users: {}, tokens: {}, messages: [], strokes: [], nextId: 1 }, JSON.parse(zlib.gunzipSync(Buffer.from(v, 'base64')).toString())); console.log('Loaded saved chat from remote store'); }
+      else console.log('Remote store is empty (first run)');
+      return;
+    } catch (e) { console.error(`remote load failed (try ${i}/6):`, e.message); await new Promise((r) => setTimeout(r, 2000)); }
+  }
+  console.error('Could not reach the remote store, exiting so the host restarts me.');
+  process.exit(1);
+}
 function save() {
+  if (remoteOn() && !remoteTimer) remoteTimer = setTimeout(() => { remoteTimer = null; pushRemote(); }, 3000);
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
     fs.writeFile(DATA_FILE + '.tmp', JSON.stringify(db), (err) => { if (!err) fs.rename(DATA_FILE + '.tmp', DATA_FILE, () => {}); });
   }, 1500);
 }
+process.on('SIGTERM', async () => { await pushRemote(); process.exit(0); });
 
 const clients = new Set();
 const strokeIdx = new Map();
@@ -610,4 +657,4 @@ wss.on('connection', (ws) => {
   ws.on('error', () => {});
 });
 
-server.listen(PORT, () => console.log(`Retro chat running on http://localhost:${PORT}`));
+loadRemote().then(() => server.listen(PORT, () => console.log(`Retro chat running on http://localhost:${PORT}${remoteOn() ? ' (permanent storage ON)' : ' (storage is local only)'}`)));
